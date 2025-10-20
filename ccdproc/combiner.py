@@ -220,20 +220,66 @@ class Combiner:
         .. [0] image.imcombine help text.
            http://stsdas.stsci.edu/cgi-bin/gethelp.cgi?imcombine
         """
-
-        if nlow is None:
-            nlow = 0
-        if nhigh is None:
-            nhigh = 0
-
-        argsorted = np.argsort(self.data_arr.data, axis=0)
-        mg = np.mgrid[[slice(ndim)
-                       for i, ndim in enumerate(self.data_arr.shape) if i > 0]]
-        for i in range(-1*nhigh, nlow):
-            # create a tuple with the indices
-            where = tuple([argsorted[i, :, :].ravel()] +
-                          [i.ravel() for i in mg])
-            self.data_arr.mask[where] = True
+        # Return early if no clipping is requested
+        if nlow == 0 and nhigh == 0:
+            return
+        
+        # Get the shape of a single image (excluding the first dimension which is the number of images)
+        image_shape = self.data_arr.shape[1:]
+        n_images = self.data_arr.shape[0]
+    
+        # Iterate over each pixel position
+        for idx in np.ndindex(image_shape):
+            # Extract values for this pixel across all images
+            pixel_values = self.data_arr[(slice(None),) + idx]
+            pixel_mask = self.data_arr.mask[(slice(None),) + idx]
+        
+            # Count how many values are currently unmasked
+            n_unmasked = np.sum(~pixel_mask)
+        
+            # Calculate the actual number of values to clip based on remaining unmasked values
+            actual_nlow = min(nlow, n_unmasked) if nlow is not None and nlow > 0 else 0
+            actual_nhigh = min(nhigh, n_unmasked) if nhigh is not None and nhigh > 0 else 0
+        
+            # Make sure we don't clip more values than we have
+            total_to_clip = actual_nlow + actual_nhigh
+            if total_to_clip >= n_unmasked:
+                # If we would clip all or more than all values, clip all but one
+                if n_unmasked > 1:
+                    actual_nlow = min(actual_nlow, n_unmasked - 1)
+                    actual_nhigh = min(actual_nhigh, n_unmasked - actual_nlow)
+                else:
+                    actual_nlow = 0
+                    actual_nhigh = 0
+        
+            # Only proceed if we have values to clip
+            if actual_nlow > 0 or actual_nhigh > 0:
+                # Get indices of unmasked values
+                unmasked_indices = np.where(~pixel_mask)[0]
+            
+                if len(unmasked_indices) > 0:
+                    # Get the unmasked values
+                    unmasked_values = pixel_values[unmasked_indices]
+                
+                    # Sort the unmasked values and get the sorting indices
+                    sorted_indices = np.argsort(unmasked_values)
+                
+                    # Identify which values to mask
+                    indices_to_mask = []
+                
+                    # Mask the lowest values
+                    if actual_nlow > 0:
+                        low_indices = sorted_indices[:actual_nlow]
+                        indices_to_mask.extend(unmasked_indices[low_indices])
+                
+                    # Mask the highest values
+                    if actual_nhigh > 0:
+                        high_indices = sorted_indices[-actual_nhigh:]
+                        indices_to_mask.extend(unmasked_indices[high_indices])
+                
+                    # Apply the mask
+                    for mask_idx in indices_to_mask:
+                        self.data_arr.mask[(mask_idx,) + idx] = True
 
     # set up min/max clipping algorithms
     def minmax_clipping(self, min_clip=None, max_clip=None):
